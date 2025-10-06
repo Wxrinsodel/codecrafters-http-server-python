@@ -8,6 +8,7 @@ def handle_client(client_socket, files_dir):
         lines = data.decode().split("\r\n")
         method, path, *_ = lines[0].split()
 
+        # GET requests
         if method == "GET":
             if path == "/":
                 client_socket.sendall(b"HTTP/1.1 200 OK\r\n\r\n")
@@ -39,8 +40,27 @@ def handle_client(client_socket, files_dir):
             else:
                 client_socket.sendall(b"HTTP/1.1 404 Not Found\r\n\r\n")
 
+        # POST requests
+        elif method == "POST" and path.startswith("/files/"):
+            fname = path[len("/files/"):]
+            content_length = 0
+            for h in lines[1:]:
+                if h.lower().startswith("content-length:"):
+                    content_length = int(h.split(":",1)[1].strip())
+                    break
+            # body may be after empty line
+            body_index = data.find(b"\r\n\r\n") + 4
+            body = data[body_index:body_index+content_length]
+
+            fpath = os.path.join(files_dir, fname)
+            with open(fpath, "wb") as f:
+                f.write(body)
+            client_socket.sendall(b"HTTP/1.1 201 Created\r\n\r\n")
+
+        else:
+            client_socket.sendall(b"HTTP/1.1 404 Not Found\r\n\r\n")
+
 def main():
-    # default directory = /tmp หาก tester ไม่ส่ง flag
     files_dir = sys.argv[2] if len(sys.argv) > 2 and sys.argv[1] == "--directory" else "/tmp"
     if not os.path.isdir(files_dir):
         os.makedirs(files_dir)
@@ -50,7 +70,7 @@ def main():
 
     while True:
         client, _ = server.accept()
-        threading.Thread(target=handle_client, args=(client, files_dir)).start()  # concurrent beginner-friendly
+        threading.Thread(target=handle_client, args=(client, files_dir)).start()
 
 if __name__=="__main__":
     main()
