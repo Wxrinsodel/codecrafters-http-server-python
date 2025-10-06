@@ -1,48 +1,65 @@
-import socket  # noqa: F401
-import threading
+import socket
+import sys
+import os
 
+def handle_client(client_socket, files_dir):
+    data = client_socket.recv(1024)
+    if not data:
+        client_socket.close()
+        return
 
-def handle_client(client_socket):
-    with client_socket:
-        data = client_socket.recv(1024)
-        if not data:
-            return
+    lines = data.decode().split("\r\n")
+    method, path, *_ = lines[0].split()
 
-        packet_split = data.decode().split("\r\n")
-        request_line = packet_split[0]
-        method, path, _ = request_line.split()
-
-        # root path
-        if method == "GET" and path == "/":
+    if method == "GET":
+        if path == "/":
             response = "HTTP/1.1 200 OK\r\n\r\n"
 
-        # /echo/{str}
-        elif method == "GET" and path.startswith("/echo/"):
-            message = path[len("/echo/"):]
-            response = f"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {len(message)}\r\n\r\n{message}"
+        elif path.startswith("/echo/"):
+            msg = path[len("/echo/"):]
+            response = f"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {len(msg)}\r\n\r\n{msg}"
 
-        # /user-agent
-        elif method == "GET" and path == "/user-agent":
-            # find User-Agent from header
-            agent_val = ""
-            for header in packet_split[1:]:
-                if header.lower().startswith("user-agent:"):
-                    agent_val = header.split(":", 1)[1].strip()
+        elif path == "/user-agent":
+            agent = ""
+            for h in lines[1:]:
+                if h.lower().startswith("user-agent:"):
+                    agent = h.split(":", 1)[1].strip()
                     break
-            response = f"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {len(agent_val)}\r\n\r\n{agent_val}"
+            response = f"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {len(agent)}\r\n\r\n{agent}"
+
+        elif path.startswith("/files/"):
+            fname = path[len("/files/"):]
+            fpath = os.path.join(files_dir, fname)
+            if os.path.isfile(fpath):
+                with open(fpath, "rb") as f:
+                    content = f.read()
+                headers = f"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {len(content)}\r\n\r\n"
+                client_socket.sendall(headers.encode() + content)
+                client_socket.close()
+                return
+            else:
+                response = "HTTP/1.1 404 Not Found\r\n\r\n"
         else:
             response = "HTTP/1.1 404 Not Found\r\n\r\n"
 
         client_socket.sendall(response.encode())
-
+    client_socket.close()
 
 def main():
-    server_socket = socket.create_server(("localhost", 4221)) # start server once on localhost
+    if len(sys.argv)!=3 or sys.argv[1]!="--directory":
+        print("Usage: python3 main.py --directory /path/to/files")
+        sys.exit(1)
+    files_dir = sys.argv[2]
+    if not os.path.isdir(files_dir):
+        print("Directory does not exist")
+        sys.exit(1)
+
+    server = socket.create_server(("localhost", 4221))
+    print("Server running on localhost:4221")
 
     while True:
-        client_socket, _ = server_socket.accept()
-        threading.Thread(target=handle_client, args=(client_socket,)).start()
+        client, _ = server.accept()
+        handle_client(client, files_dir)
 
-
-if __name__ == "__main__":
+if __name__=="__main__":
     main()
