@@ -3,126 +3,108 @@ import threading
 import sys
 import os
 import gzip
-import io
 
 def handle_client(client_socket, files_dir):
     with client_socket:
-        data = client_socket.recv(1024)
-        if not data:
-            return
+        while True:  # รองรับ persistent connection
+            data = b""
+            while b"\r\n\r\n" not in data:
+                part = client_socket.recv(1024)
+                if not part:
+                    return
+                data += part
 
-        lines = data.decode().split("\r\n")
-        method, path, *_ = lines[0].split()
+            # decode header & split
+            try:
+                lines = data.decode(errors="ignore").split("\r\n")
+                method, path, *_ = lines[0].split()
+            except:
+                client_socket.sendall(b"HTTP/1.1 400 Bad Request\r\n\r\n")
+                return
 
-        # --- Parse headers ---
-        headers = {}
-        for h in lines[1:]:
-            if ":" in h:
-                k, v = h.split(":", 1)
-                headers[k.strip().lower()] = v.strip()
+            # parse headers
+            headers = {}
+            for line in lines[1:]:
+                if ":" in line:
+                    k, v = line.split(":", 1)
+                    headers[k.strip().lower()] = v.strip()
 
-        # --- Handle multiple encodings ---
-        accept_encoding = headers.get("accept-encoding", "")
-        encodings = [e.strip().lower() for e in accept_encoding.split(",") if e.strip()]
-        use_gzip = "gzip" in encodings
+            # read request body if present
+            content_length = int(headers.get("content-length", 0))
+            if content_length > 0:
+                body_start = data.find(b"\r\n\r\n") + 4
+                body = data[body_start:body_start + content_length]
+            else:
+                body = b""
 
-        # --- GET requests ---
-        if method == "GET":
-            if path == "/":
-                client_socket.sendall(b"HTTP/1.1 200 OK\r\n\r\n")
+            # === handle GET ===
+            if method == "GET":
+                if path == "/":
+                    client_socket.sendall(b"HTTP/1.1 200 OK\r\n\r\n")
 
-            elif path.startswith("/echo/"):
-                msg = path[len("/echo/"):]
+                elif path.startswith("/echo/"):
+                    msg = path[len("/echo/"):]
+                    accept_enc = headers.get("accept-encoding", "")
+                    if "gzip" in accept_enc:
+                        compressed = gzip.compress(msg.encode())
+                        header = (
+                            "HTTP/1.1 200 OK\r\n"
+                            "Content-Encoding: gzip\r\n"
+                            "Content-Type: text/plain\r\n"
+                            f"Content-Length: {len(compressed)}\r\n"
+                            "\r\n"
+                        )
+                        client_socket.sendall(header.encode() + compressed)
+                    else:
+                        resp = (
+                            "HTTP/1.1 200 OK\r\n"
+                            "Content-Type: text/plain\r\n"
+                            f"Content-Length: {len(msg)}\r\n\r\n{msg}"
+                        )
+                        client_socket.sendall(resp.encode())
 
-                body_bytes = msg.encode()
-                if use_gzip:
-                    # gzip compress body
-                    buf = io.BytesIO()
-                    with gzip.GzipFile(fileobj=buf, mode="wb") as gz:
-                        gz.write(body_bytes)
-                    compressed_body = buf.getvalue()
-
-                    resp_headers = [
-                        "HTTP/1.1 200 OK",
-                        "Content-Type: text/plain",
-                        "Content-Encoding: gzip",
-                        f"Content-Length: {len(compressed_body)}",
-                        "\r\n"
-                    ]
-                    header_blob = "\r\n".join(resp_headers).encode()
-                    client_socket.sendall(header_blob + compressed_body)
-                else:
+                elif path == "/user-agent":
+                    agent = headers.get("user-agent", "")
                     resp = (
-                        f"HTTP/1.1 200 OK\r\n"
-                        f"Content-Type: text/plain\r\n"
-                        f"Content-Length: {len(body_bytes)}\r\n"
-                        f"\r\n"
-                    ).encode() + body_bytes
-                    client_socket.sendall(resp)
+                        "HTTP/1.1 200 OK\r\n"
+                        "Content-Type: text/plain\r\n"
+                        f"Content-Length: {len(agent)}\r\n\r\n{agent}"
+                    )
+                    client_socket.sendall(resp.encode())
 
-            elif path == "/user-agent":
-                agent = headers.get("user-agent", "")
-                body_bytes = agent.encode()
-                if use_gzip:
-                    buf = io.BytesIO()
-                    with gzip.GzipFile(fileobj=buf, mode="wb") as gz:
-                        gz.write(body_bytes)
-                    compressed_body = buf.getvalue()
+                elif path.startswith("/files/"):
+                    fname = path[len("/files/"):]
+                    fpath = os.path.join(files_dir, fname)
+                    if os.path.isfile(fpath):
+                        with open(fpath, "rb") as f:
+                            content = f.read()
+                        headers_resp = (
+                            "HTTP/1.1 200 OK\r\n"
+                            "Content-Type: application/octet-stream\r\n"
+                            f"Content-Length: {len(content)}\r\n\r\n"
+                        )
+                        client_socket.sendall(headers_resp.encode() + content)
+                    else:
+                        client_socket.sendall(b"HTTP/1.1 404 Not Found\r\n\r\n")
 
-                    resp_headers = [
-                        "HTTP/1.1 200 OK",
-                        "Content-Type: text/plain",
-                        "Content-Encoding: gzip",
-                        f"Content-Length: {len(compressed_body)}",
-                        "\r\n"
-                    ]
-                    header_blob = "\r\n".join(resp_headers).encode()
-                    client_socket.sendall(header_blob + compressed_body)
-                else:
-                    resp = (
-                        f"HTTP/1.1 200 OK\r\n"
-                        f"Content-Type: text/plain\r\n"
-                        f"Content-Length: {len(body_bytes)}\r\n"
-                        f"\r\n"
-                    ).encode() + body_bytes
-                    client_socket.sendall(resp)
-
-            elif path.startswith("/files/"):
-                fname = path[len("/files/"):]
-                fpath = os.path.join(files_dir, fname)
-                if os.path.isfile(fpath):
-                    with open(fpath, "rb") as f:
-                        content = f.read()
-
-                    # (ไม่ต้อง gzip ใน /files/ ตามโจทย์ก่อน)
-                    resp_headers = [
-                        "HTTP/1.1 200 OK",
-                        "Content-Type: application/octet-stream",
-                        f"Content-Length: {len(content)}",
-                        "\r\n"
-                    ]
-                    client_socket.sendall("\r\n".join(resp_headers).encode() + content)
                 else:
                     client_socket.sendall(b"HTTP/1.1 404 Not Found\r\n\r\n")
+
+            # === handle POST ===
+            elif method == "POST" and path.startswith("/files/"):
+                fname = path[len("/files/"):]
+                fpath = os.path.join(files_dir, fname)
+                with open(fpath, "wb") as f:
+                    f.write(body)
+                client_socket.sendall(b"HTTP/1.1 201 Created\r\n\r\n")
 
             else:
                 client_socket.sendall(b"HTTP/1.1 404 Not Found\r\n\r\n")
 
-        # --- POST requests ---
-        elif method == "POST" and path.startswith("/files/"):
-            fname = path[len("/files/"):]
-            content_length = int(headers.get("content-length", 0))
+            # Close only if client requests it
+            if headers.get("connection", "").lower() == "close":
+                break
 
-            body_index = data.find(b"\r\n\r\n") + 4
-            body = data[body_index:body_index + content_length]
-
-            fpath = os.path.join(files_dir, fname)
-            with open(fpath, "wb") as f:
-                f.write(body)
-            client_socket.sendall(b"HTTP/1.1 201 Created\r\n\r\n")
-
-        else:
-            client_socket.sendall(b"HTTP/1.1 404 Not Found\r\n\r\n")
 
 def main():
     files_dir = sys.argv[2] if len(sys.argv) > 2 and sys.argv[1] == "--directory" else "/tmp"
@@ -135,6 +117,7 @@ def main():
     while True:
         client, _ = server.accept()
         threading.Thread(target=handle_client, args=(client, files_dir)).start()
+
 
 if __name__ == "__main__":
     main()
