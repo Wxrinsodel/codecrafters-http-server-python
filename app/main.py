@@ -6,7 +6,7 @@ import gzip
 
 def handle_client(client_socket, files_dir):
     with client_socket:
-        while True:  # รองรับ persistent connection
+        while True:  # persistent connection
             data = b""
             while b"\r\n\r\n" not in data:
                 part = client_socket.recv(1024)
@@ -14,7 +14,6 @@ def handle_client(client_socket, files_dir):
                     return
                 data += part
 
-            # decode header & split
             try:
                 lines = data.decode(errors="ignore").split("\r\n")
                 method, path, *_ = lines[0].split()
@@ -22,14 +21,14 @@ def handle_client(client_socket, files_dir):
                 client_socket.sendall(b"HTTP/1.1 400 Bad Request\r\n\r\n")
                 return
 
-            # parse headers
+            # read headers
             headers = {}
             for line in lines[1:]:
                 if ":" in line:
                     k, v = line.split(":", 1)
                     headers[k.strip().lower()] = v.strip()
 
-            # read request body if present
+            # read body (if any)
             content_length = int(headers.get("content-length", 0))
             if content_length > 0:
                 body_start = data.find(b"\r\n\r\n") + 4
@@ -37,7 +36,7 @@ def handle_client(client_socket, files_dir):
             else:
                 body = b""
 
-            # === handle GET ===
+            # === Handle GET ===
             if method == "GET":
                 if path == "/":
                     client_socket.sendall(b"HTTP/1.1 200 OK\r\n\r\n")
@@ -90,7 +89,7 @@ def handle_client(client_socket, files_dir):
                 else:
                     client_socket.sendall(b"HTTP/1.1 404 Not Found\r\n\r\n")
 
-            # === handle POST ===
+            # === Handle POST ===
             elif method == "POST" and path.startswith("/files/"):
                 fname = path[len("/files/"):]
                 fpath = os.path.join(files_dir, fname)
@@ -101,8 +100,9 @@ def handle_client(client_socket, files_dir):
             else:
                 client_socket.sendall(b"HTTP/1.1 404 Not Found\r\n\r\n")
 
-            # Close only if client requests it
+            # === 🔐 NEW: Handle Connection: close ===
             if headers.get("connection", "").lower() == "close":
+                print("🔒 Connection: close received, closing socket.")
                 break
 
 
